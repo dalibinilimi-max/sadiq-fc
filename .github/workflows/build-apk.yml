@@ -26,8 +26,12 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept pre-installed Android SDK licenses
+        run: |
+          SDKM=$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1 || true)
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
@@ -40,41 +44,44 @@ jobs:
 
       - name: Configure and add Android platform
         run: |
-          node -e "
+          node << 'EOF'
             const fs = require('fs');
             fs.writeFileSync('capacitor.config.json', JSON.stringify({
               appId: 'com.sadiqfc.game',
               appName: 'SADIQ FC',
               webDir: 'dist'
             }, null, 2));
-          "
+          EOF
           npx cap add android
           npx cap sync android
 
       - name: Lock Android app orientation to landscape
         run: |
-          node -e "
+          node << 'EOF'
             const fs = require('fs');
             const manifestPath = 'android/app/src/main/AndroidManifest.xml';
             let xml = fs.readFileSync(manifestPath, 'utf8');
             if (!xml.includes('android:screenOrientation')) {
               xml = xml.replace(
-                '<activity',
-                '<activity\n            android:screenOrientation=\"sensorLandscape\"'
+                /<activity\b/,
+                '<activity\n            android:screenOrientation="sensorLandscape"'
               );
               fs.writeFileSync(manifestPath, xml, 'utf8');
             }
-          "
+          EOF
 
       - name: Build Debug APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare SADIQ FC APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk SADIQ-FC.apk
 
       - name: Upload SADIQ FC APK
         uses: actions/upload-artifact@v4
         with:
           name: SADIQ-FC-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: SADIQ-FC.apk
           if-no-files-found: error
