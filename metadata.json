@@ -1,0 +1,6 @@
+{
+  "name": "SaukiData",
+  "description": "Application na sayan data mai sauƙi ga MTN, Airtel, Glo, da 9mobile da tsarin wallet ba tare da caji ba.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
