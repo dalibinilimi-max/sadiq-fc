@@ -14,6 +14,7 @@ import { clubToLite } from '../lib/clubStore';
 
 interface Props {
   myClub: ClubProfile;
+  customStars?: string[];
   selectedHomeId: string;
   selectedAwayId: string;
   difficulty: DifficultyId;
@@ -32,26 +33,38 @@ const DIFFICULTIES: { id: DifficultyId; label: string }[] = [
   { id: 'legend', label: 'Legend' },
 ];
 
-export function resolveClubLite(id: string, myClub: ClubProfile): ClubLite {
+export function resolveClubLite(
+  id: string,
+  myClub: ClubProfile,
+  customStars?: string[]
+): ClubLite {
   if (id === 'my-club') {
     const base = clubToLite(myClub);
     return {
       ...base,
-      stars: ['Keeper', 'Captain', 'Anchor', 'Maestro', 'Winger', 'Striker'],
+      stars:
+        customStars && customStars.length === 6
+          ? [...customStars]
+          : ['Usman', 'Sani', 'Bello', 'Yusuf', 'Ibrahim', 'Sadiq'],
     };
   }
   const found = WORLD_CLUBS.find((w) => w.id === id) || WORLD_CLUBS[0];
   return worldClubToLite(found);
 }
 
-function getClubStars(id: string): string[] {
-  if (id === 'my-club') return ['Custom Squad', 'Gmail Save'];
+function getClubStars(id: string, customStars?: string[]): string[] {
+  if (id === 'my-club') {
+    return customStars && customStars.length === 6
+      ? customStars.slice(-3).reverse()
+      : ['Sadiq', 'Ibrahim', 'Yusuf'];
+  }
   const found = WORLD_CLUBS.find((w) => w.id === id);
   return found ? found.stars.slice(-3).reverse() : [];
 }
 
 export const ClubFixtureSection: React.FC<Props> = ({
   myClub,
+  customStars,
   selectedHomeId,
   selectedAwayId,
   difficulty,
@@ -77,10 +90,10 @@ export const ClubFixtureSection: React.FC<Props> = ({
     return WORLD_CLUBS.filter((c) => c.region === regionFilter);
   }, [regionFilter]);
 
-  const homeLite = resolveClubLite(selectedHomeId, myClub);
-  const awayLite = resolveClubLite(selectedAwayId, myClub);
-  const homeStars = getClubStars(selectedHomeId);
-  const awayStars = getClubStars(selectedAwayId);
+  const homeLite = resolveClubLite(selectedHomeId, myClub, customStars);
+  const awayLite = resolveClubLite(selectedAwayId, myClub, customStars);
+  const homeStars = getClubStars(selectedHomeId, customStars);
+  const awayStars = getClubStars(selectedAwayId, customStars);
 
   const handleClubTap = (club: WorldClub) => {
     gameAudio.playClick();

@@ -209,6 +209,47 @@ export async function upgradeClubStat(
   }
 }
 
+export async function signTransferPlayerInFirestore(
+  club: ClubProfile,
+  slotRole: 'GK' | 'DEF' | 'MID' | 'FWD',
+  cost: number
+): Promise<ClubProfile> {
+  if (club.coins < cost) throw new Error(`Need ${cost} coins to sign this player.`);
+  const statKey =
+    slotRole === 'GK'
+      ? 'gkStat'
+      : slotRole === 'DEF'
+        ? 'defStat'
+        : slotRole === 'MID'
+          ? 'midStat'
+          : 'atkStat';
+
+  const next = {
+    atkStat: club.atkStat,
+    midStat: club.midStat,
+    defStat: club.defStat,
+    gkStat: club.gkStat,
+  };
+  next[statKey] = Math.min(99, next[statKey] + 2);
+  const nextOvr = computeOvr(next.atkStat, next.midStat, next.defStat, next.gkStat);
+  const nextCoins = Math.max(0, club.coins - cost);
+
+  try {
+    await updateDoc(doc(db, 'clubs', club.uid), {
+      atkStat: next.atkStat,
+      midStat: next.midStat,
+      defStat: next.defStat,
+      gkStat: next.gkStat,
+      ovr: nextOvr,
+      coins: nextCoins,
+      updatedAt: serverTimestamp(),
+    });
+    return { ...club, ...next, ovr: nextOvr, coins: nextCoins };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `clubs/${club.uid}`);
+  }
+}
+
 export async function recordMatchResult(
   club: ClubProfile,
   params: {

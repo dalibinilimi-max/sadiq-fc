@@ -3,8 +3,11 @@ export type DifficultyId = 'rookie' | 'pro' | 'legend';
 export type MatchMode = 'ai' | 'online' | 'local';
 export type TeamSide = 'home' | 'away';
 export type MatchPhase = 'kickoff' | 'playing' | 'goal' | 'halftime' | 'fulltime';
-export type AppTab = 'home' | 'club' | 'friends' | 'table';
+export type AppTab = 'home' | 'lineup' | 'club' | 'transfers' | 'friends' | 'table';
 export type ClubRegion = 'europe' | 'africa';
+export type TacticMode = 'defensive' | 'balanced' | 'attacking';
+export type CardTier = 'gold' | 'blue' | 'bronze';
+export type CupRound = 'R16' | 'QF' | 'SF' | 'FINAL' | 'CHAMPION';
 
 export interface KitPreset {
   id: string;
@@ -452,6 +455,51 @@ export function worldClubToLite(w: WorldClub): ClubLite {
   };
 }
 
+export interface TransferPlayer {
+  id: string;
+  name: string;
+  pos: string;
+  slotRole: 'GK' | 'DEF' | 'MID' | 'FWD';
+  ovr: number;
+  pace: number;
+  sho: number;
+  pas: number;
+  def: number;
+  price: number;
+  nationality: string;
+  tier: CardTier;
+}
+
+export const TRANSFER_MARKET: TransferPlayer[] = [
+  { id: 'mbappe', name: 'Mbappe', pos: 'CF', slotRole: 'FWD', ovr: 91, pace: 97, sho: 90, pas: 82, def: 42, price: 420, nationality: 'FRA', tier: 'gold' },
+  { id: 'haaland', name: 'Haaland', pos: 'CF', slotRole: 'FWD', ovr: 91, pace: 89, sho: 94, pas: 74, def: 48, price: 410, nationality: 'NOR', tier: 'gold' },
+  { id: 'vinicius', name: 'Vinicius', pos: 'LW', slotRole: 'FWD', ovr: 90, pace: 95, sho: 86, pas: 84, def: 38, price: 390, nationality: 'BRA', tier: 'gold' },
+  { id: 'osimhen', name: 'Osimhen', pos: 'CF', slotRole: 'FWD', ovr: 88, pace: 91, sho: 88, pas: 74, def: 46, price: 320, nationality: 'NGA', tier: 'gold' },
+  { id: 'salah', name: 'Salah', pos: 'RW', slotRole: 'FWD', ovr: 89, pace: 89, sho: 89, pas: 86, def: 46, price: 360, nationality: 'EGY', tier: 'gold' },
+  { id: 'yamal', name: 'Yamal', pos: 'RW', slotRole: 'FWD', ovr: 86, pace: 88, sho: 82, pas: 86, def: 40, price: 270, nationality: 'ESP', tier: 'gold' },
+  { id: 'lookman', name: 'Lookman', pos: 'LW', slotRole: 'FWD', ovr: 84, pace: 89, sho: 83, pas: 80, def: 44, price: 220, nationality: 'NGA', tier: 'gold' },
+  { id: 'bellingham', name: 'Bellingham', pos: 'AM', slotRole: 'MID', ovr: 89, pace: 83, sho: 87, pas: 86, def: 78, price: 370, nationality: 'ENG', tier: 'gold' },
+  { id: 'rodri', name: 'Rodri', pos: 'DM', slotRole: 'MID', ovr: 90, pace: 74, sho: 82, pas: 90, def: 88, price: 380, nationality: 'ESP', tier: 'gold' },
+  { id: 'pedri', name: 'Pedri', pos: 'CM', slotRole: 'MID', ovr: 86, pace: 80, sho: 76, pas: 89, def: 72, price: 280, nationality: 'ESP', tier: 'gold' },
+  { id: 'palmer', name: 'Palmer', pos: 'AM', slotRole: 'MID', ovr: 85, pace: 82, sho: 85, pas: 86, def: 52, price: 250, nationality: 'ENG', tier: 'gold' },
+  { id: 'ndidi', name: 'Ndidi', pos: 'DM', slotRole: 'MID', ovr: 79, pace: 76, sho: 68, pas: 78, def: 83, price: 140, nationality: 'NGA', tier: 'blue' },
+  { id: 'vandijk', name: 'Van Dijk', pos: 'CB', slotRole: 'DEF', ovr: 89, pace: 80, sho: 64, pas: 78, def: 91, price: 350, nationality: 'NED', tier: 'gold' },
+  { id: 'saliba', name: 'Saliba', pos: 'CB', slotRole: 'DEF', ovr: 87, pace: 83, sho: 56, pas: 77, def: 89, price: 300, nationality: 'FRA', tier: 'gold' },
+  { id: 'rudiger', name: 'Rudiger', pos: 'CB', slotRole: 'DEF', ovr: 86, pace: 82, sho: 60, pas: 74, def: 88, price: 275, nationality: 'GER', tier: 'gold' },
+  { id: 'bassey', name: 'Bassey', pos: 'CB', slotRole: 'DEF', ovr: 78, pace: 81, sho: 54, pas: 72, def: 80, price: 120, nationality: 'NGA', tier: 'blue' },
+  { id: 'courtois', name: 'Courtois', pos: 'GK', slotRole: 'GK', ovr: 90, pace: 64, sho: 58, pas: 78, def: 91, price: 340, nationality: 'BEL', tier: 'gold' },
+  { id: 'nwabali', name: 'Nwabali', pos: 'GK', slotRole: 'GK', ovr: 79, pace: 66, sho: 54, pas: 74, def: 81, price: 130, nationality: 'NGA', tier: 'blue' },
+];
+
+export interface CareerProgress {
+  cupRound: CupRound;
+  cupTitles: number;
+  divisionName: string;
+  lastDailyBonusDate: string;
+  signedIds: string[];
+  activeSquadStars: [string, string, string, string, string, string];
+}
+
 export interface MatchHistoryRecord {
   id: string;
   ownerId: string;
@@ -468,10 +516,12 @@ export interface PlayerInput {
   moveX: number; // -1..1
   moveY: number; // -1..1
   sprint: boolean;
-  pass: boolean;
-  shoot: boolean;
+  pass: boolean; // DLS B: Low Pass / Pressure
+  loft?: boolean; // DLS C: Lofted Pass / Switch Player
+  shoot: boolean; // DLS A: Hard Kick / Slide Tackle
   switchPlayer: boolean;
   shotPower?: number;
+  tactic?: TacticMode;
 }
 
 export const EMPTY_INPUT: PlayerInput = {
@@ -479,8 +529,10 @@ export const EMPTY_INPUT: PlayerInput = {
   moveY: 0,
   sprint: false,
   pass: false,
+  loft: false,
   shoot: false,
   switchPlayer: false,
+  tactic: 'balanced',
 };
 
 export interface PlayerEntity {
@@ -555,6 +607,8 @@ export interface MatchSnapshot {
   awayShots: number;
   homeSaves: number;
   awaySaves: number;
+  homeTactic?: TacticMode;
+  awayTactic?: TacticMode;
 }
 
 export const PITCH = {

@@ -80,13 +80,17 @@ function sanitizeInput(raw: unknown): PlayerInput {
     if (!Number.isFinite(n)) return 0;
     return Math.max(-1, Math.min(1, n));
   };
+  const tactic =
+    obj.tactic === 'defensive' || obj.tactic === 'attacking' ? obj.tactic : 'balanced';
   return {
     moveX: clampUnit(obj.moveX),
     moveY: clampUnit(obj.moveY),
     sprint: Boolean(obj.sprint),
     pass: Boolean(obj.pass),
+    loft: Boolean(obj.loft),
     shoot: Boolean(obj.shoot),
     switchPlayer: Boolean(obj.switchPlayer),
+    tactic,
   };
 }
 

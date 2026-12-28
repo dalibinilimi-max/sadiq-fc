@@ -67,6 +67,8 @@ export class FootballEngine {
   private prevAwayShoot = false;
   private prevHomePass = false;
   private prevAwayPass = false;
+  private prevHomeLoft = false;
+  private prevAwayLoft = false;
   private prevHomeSwitch = false;
   private prevAwaySwitch = false;
   private aiDifficulty: DifficultyId;
@@ -134,10 +136,14 @@ export class FootballEngine {
     this.state.awayShots = 0;
     this.state.homeSaves = 0;
     this.state.awaySaves = 0;
+    this.state.homeTactic = 'balanced';
+    this.state.awayTactic = 'balanced';
     this.prevHomeShoot = false;
     this.prevAwayShoot = false;
     this.prevHomePass = false;
     this.prevAwayPass = false;
+    this.prevHomeLoft = false;
+    this.prevAwayLoft = false;
     this.prevHomeSwitch = false;
     this.prevAwaySwitch = false;
     this.resetKickoff('home');
@@ -308,11 +314,16 @@ export class FootballEngine {
       this.state.awayControlledId = owner.id;
     }
 
+    if (homeInput.tactic) this.state.homeTactic = homeInput.tactic;
+    if (awayInput?.tactic) this.state.awayTactic = awayInput.tactic;
+
     // Handle edge-triggered controls for HOME
     const homePassEdge = homeInput.pass && !this.prevHomePass;
+    const homeLoftEdge = Boolean(homeInput.loft) && !this.prevHomeLoft;
     const homeSwitchEdge = homeInput.switchPlayer && !this.prevHomeSwitch;
     const homeShootRelease = !homeInput.shoot && this.prevHomeShoot;
     this.prevHomePass = homeInput.pass;
+    this.prevHomeLoft = Boolean(homeInput.loft);
     this.prevHomeSwitch = homeInput.switchPlayer;
     this.prevHomeShoot = homeInput.shoot;
 
@@ -320,6 +331,7 @@ export class FootballEngine {
     const effectiveAwayInput = awayInput ?? this.computeAiInput('away', safeDt);
     const awayIsHuman = awayInput !== null;
     const awayPassEdge = awayIsHuman ? effectiveAwayInput.pass && !this.prevAwayPass : effectiveAwayInput.pass;
+    const awayLoftEdge = awayIsHuman ? Boolean(effectiveAwayInput.loft) && !this.prevAwayLoft : Boolean(effectiveAwayInput.loft);
     const awaySwitchEdge = awayIsHuman
       ? effectiveAwayInput.switchPlayer && !this.prevAwaySwitch
       : effectiveAwayInput.switchPlayer;
@@ -328,6 +340,7 @@ export class FootballEngine {
       : Boolean(effectiveAwayInput.shotPower && effectiveAwayInput.shotPower > 0);
     if (awayIsHuman) {
       this.prevAwayPass = effectiveAwayInput.pass;
+      this.prevAwayLoft = Boolean(effectiveAwayInput.loft);
       this.prevAwaySwitch = effectiveAwayInput.switchPlayer;
       this.prevAwayShoot = effectiveAwayInput.shoot;
     }
@@ -365,6 +378,7 @@ export class FootballEngine {
           p,
           homeInput,
           homePassEdge,
+          homeLoftEdge,
           homeShootRelease,
           safeDt,
           events,
@@ -375,6 +389,7 @@ export class FootballEngine {
           p,
           effectiveAwayInput,
           awayPassEdge,
+          awayLoftEdge,
           awayShootRelease,
           safeDt,
           events,
@@ -385,6 +400,7 @@ export class FootballEngine {
           p,
           effectiveAwayInput,
           awayPassEdge,
+          awayLoftEdge,
           awayShootRelease,
           safeDt,
           events,
@@ -424,20 +440,37 @@ export class FootballEngine {
     p: PlayerEntity,
     input: PlayerInput,
     passEdge: boolean,
+    loftEdge: boolean,
     shootRelease: boolean,
     dt: number,
     events: GameEventType[],
     isBotControlled: boolean
   ) {
-    const mag = Math.hypot(input.moveX, input.moveY);
-    const nx = mag > 0.05 ? input.moveX / Math.max(1, mag) : 0;
-    const ny = mag > 0.05 ? input.moveY / Math.max(1, mag) : 0;
+    let moveX = input.moveX;
+    let moveY = input.moveY;
+    let mag = Math.hypot(moveX, moveY);
 
-    const sprinting = input.sprint && p.stamina > 6 && mag > 0.1;
+    // DLS B-Button: Pressure assist toward the ball when defending!
+    const isPressuring = !p.hasBall && input.pass && !isBotControlled;
+    if (isPressuring && mag < 0.25) {
+      const dx = this.state.ball.x - p.x;
+      const dy = this.state.ball.y - p.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 4) {
+        moveX = dx / d;
+        moveY = dy / d;
+        mag = 1;
+      }
+    }
+
+    const nx = mag > 0.05 ? moveX / Math.max(1, mag) : 0;
+    const ny = mag > 0.05 ? moveY / Math.max(1, mag) : 0;
+
+    const sprinting = (input.sprint || isPressuring) && p.stamina > 6 && mag > 0.1;
     const ballPenalty = p.hasBall ? 0.91 : 1;
     const speed = p.statSpeed * ballPenalty * (sprinting ? 1.32 : 1.0);
 
-    if (sprinting) p.stamina = Math.max(0, p.stamina - 22 * dt);
+    if (sprinting) p.stamina = Math.max(0, p.stamina - 20 * dt);
     else p.stamina = Math.min(100, p.stamina + 14 * dt);
 
     const targetVx = nx * speed;
@@ -457,9 +490,11 @@ export class FootballEngine {
       p.chargeTime = Math.max(0, p.chargeTime - dt * 5);
     }
 
-    // Actions with ball
+    // Actions with ball (B = Low Kick, C = Lofted Kick, A = Hard Kick)
     if (p.hasBall) {
-      if (passEdge) {
+      if (loftEdge) {
+        this.performLoftedPass(p, nx, ny, events);
+      } else if (passEdge) {
         this.performPass(p, nx, ny, events);
       } else if (shootRelease) {
         const power = isBotControlled ? input.shotPower || 0.72 : Math.max(0.32, p.chargeTime);
@@ -467,9 +502,8 @@ export class FootballEngine {
         this.performShot(p, nx, ny, power, events);
       }
     } else {
-      // Defensive actions
-      if (passEdge) {
-        // Quick switch toward ball carrier defender
+      // Defensive actions (C = Switch Player, B = Pressure, A = Slide Tackle)
+      if (loftEdge) {
         this.switchClosest(p.team);
       } else if (input.shoot && p.tackleCooldown <= 0) {
         this.performTackle(p, nx, ny);
@@ -531,6 +565,59 @@ export class FootballEngine {
     this.state.ball.vy = vy;
     this.state.ball.vz = 32;
     this.state.ball.pickupCooldown = 0.16;
+    events.push('pass');
+  }
+
+  private performLoftedPass(p: PlayerEntity, dirX: number, dirY: number, events: GameEventType[]) {
+    const { oppGoalX } = this.getGoalX(p.team);
+    const attackDir = oppGoalX > PITCH.WIDTH / 2 ? 1 : -1;
+    const teammates = this.state.players.filter((t) => t.team === p.team && t.id !== p.id && t.role !== 'GK');
+    const hasDir = Math.hypot(dirX, dirY) > 0.15;
+    const aimX = hasDir ? dirX : attackDir;
+    const aimY = hasDir ? dirY : 0;
+
+    let best: PlayerEntity | null = null;
+    let bestScore = -Infinity;
+    for (const t of teammates) {
+      const dx = t.x - p.x;
+      const dy = t.y - p.y;
+      const d = Math.hypot(dx, dy);
+      if (d < 50) continue;
+      const dot = (dx / d) * aimX + (dy / d) * aimY;
+      const forwardBonus = (dx * attackDir) / 400;
+      const score = dot * 2.1 + forwardBonus + Math.min(1, d / 350) * 0.5;
+      if (score > bestScore) {
+        bestScore = score;
+        best = t;
+      }
+    }
+
+    let vx: number;
+    let vy: number;
+    let vz = 240;
+    if (best) {
+      const tx = clamp(best.x + attackDir * 56 + best.vx * 0.25, 30, PITCH.WIDTH - 30);
+      const ty = clamp(best.y + best.vy * 0.25, 25, PITCH.HEIGHT - 25);
+      const d = dist(p.x, p.y, tx, ty);
+      const airTime = clamp(d / 430, 0.55, 1.15);
+      vx = (tx - p.x) / airTime;
+      vy = (ty - p.y) / airTime;
+      vz = clamp(0.5 * 460 * airTime, 195, 290);
+      if (p.team === 'home') this.state.homeControlledId = best.id;
+      else this.state.awayControlledId = best.id;
+    } else {
+      vx = aimX * 420;
+      vy = aimY * 420;
+    }
+
+    p.hasBall = false;
+    p.chargeTime = 0;
+    this.state.ball.ownerId = null;
+    this.state.ball.lastTouchTeam = p.team;
+    this.state.ball.vx = vx;
+    this.state.ball.vy = vy;
+    this.state.ball.vz = vz;
+    this.state.ball.pickupCooldown = 0.22;
     events.push('pass');
   }
 
@@ -640,12 +727,16 @@ export class FootballEngine {
     const baseHx = attacksRight ? this.getSlotHomeX(p) : 1 - this.getSlotHomeX(p);
     const baseHy = this.getSlotHomeY(p);
 
-    // Dynamic tactical shift based on ball position
+    const tactic = p.team === 'home' ? this.state.homeTactic : this.state.awayTactic;
+    const tacticBias = tactic === 'attacking' ? 0.08 : tactic === 'defensive' ? -0.08 : 0;
+
+    // Dynamic tactical shift based on ball position & tactic setting
     const shiftX = (ball.x / PITCH.WIDTH - 0.5) * (teamHasBall ? 0.34 : 0.24);
     const shiftY = (ball.y / PITCH.HEIGHT - 0.5) * 0.28;
-    const attackPush = teamHasBall && (p.role === 'FWD' || p.role === 'MID') ? (attacksRight ? 0.11 : -0.11) : 0;
+    const attackPush = (teamHasBall && (p.role === 'FWD' || p.role === 'MID') ? 0.11 : 0) + tacticBias;
+    const dirPush = attacksRight ? attackPush : -attackPush;
 
-    let targetX = clamp(baseHx + shiftX + attackPush, 0.1, 0.9) * PITCH.WIDTH;
+    let targetX = clamp(baseHx + shiftX + dirPush, 0.09, 0.91) * PITCH.WIDTH;
     let targetY = clamp(baseHy + shiftY, 0.1, 0.9) * PITCH.HEIGHT;
 
     // One defender presses the loose ball or opponent ball-carrier nearby

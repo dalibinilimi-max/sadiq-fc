@@ -5,14 +5,16 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Shield,
   Smartphone,
+  Swords,
   Trophy,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { gameAudio } from '../game/audio';
-import { renderMatchFrame, spawnGoalConfetti } from '../game/canvasRenderer';
 import { FootballEngine } from '../game/engine';
+import { Stadium3DController } from '../game/stadium3dRenderer';
 import {
   type ClubLite,
   type DifficultyId,
@@ -22,6 +24,7 @@ import {
   PITCH,
   type PlayerInput,
   type ServerWsMessage,
+  type TacticMode,
   type TeamSide,
 } from '../game/types';
 
@@ -33,9 +36,82 @@ interface Props {
   mySide: TeamSide;
   wsRef?: React.MutableRefObject<WebSocket | null>;
   initialSnapshot?: MatchSnapshot | null;
-  onFinish: (result: { goalsFor: number; goalsAgainst: number; opponentName: string; mode: MatchMode }) => Promise<{ coinsEarned: number; result: 'W' | 'D' | 'L' } | null>;
+  onFinish: (result: {
+    goalsFor: number;
+    goalsAgainst: number;
+    opponentName: string;
+    mode: MatchMode;
+  }) => Promise<{ coinsEarned: number; result: 'W' | 'D' | 'L' } | null>;
   onExit: () => void;
   onRematchOnline?: () => void;
+}
+
+const TACTIC_ORDER: TacticMode[] = ['defensive', 'balanced', 'attacking'];
+
+function drawRadarMinimap(
+  canvas: HTMLCanvasElement | null,
+  snap: MatchSnapshot,
+  mySide: TeamSide
+) {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  // Translucent dark-emerald tactical pitch surface
+  ctx.fillStyle = 'rgba(13, 66, 36, 0.72)';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(2, 2, w - 4, h - 4);
+  ctx.beginPath();
+  ctx.moveTo(w / 2, 2);
+  ctx.lineTo(w / 2, h - 2);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(w / 2, h / 2, 10, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Penalty boxes
+  const boxW = (PITCH.PENALTY_W / PITCH.WIDTH) * (w - 4);
+  const boxH = (PITCH.PENALTY_H / PITCH.HEIGHT) * (h - 4);
+  ctx.strokeRect(2, h / 2 - boxH / 2, boxW, boxH);
+  ctx.strokeRect(w - 2 - boxW, h / 2 - boxH / 2, boxW, boxH);
+
+  const activeId = mySide === 'home' ? snap.homeControlledId : snap.awayControlledId;
+
+  // Player dots
+  for (const p of snap.players) {
+    const px = 2 + (p.x / PITCH.WIDTH) * (w - 4);
+    const py = 2 + (p.y / PITCH.HEIGHT) * (h - 4);
+    const isHome = p.team === 'home';
+    const isActive = p.id === activeId;
+
+    ctx.beginPath();
+    ctx.arc(px, py, isActive ? 3.5 : 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = isHome ? snap.homeClub.kitPrimary : snap.awayClub.kitPrimary;
+    ctx.fill();
+
+    ctx.lineWidth = isActive ? 1.5 : 0.8;
+    ctx.strokeStyle = isActive ? '#4ADE80' : '#FFFFFF';
+    ctx.stroke();
+  }
+
+  // Ball dot
+  const bx = 2 + (snap.ball.x / PITCH.WIDTH) * (w - 4);
+  const by = 2 + (snap.ball.y / PITCH.HEIGHT) * (h - 4);
+  ctx.beginPath();
+  ctx.arc(bx, by, 2.7, 0, Math.PI * 2);
+  ctx.fillStyle = '#FACC15';
+  ctx.fill();
+  ctx.strokeStyle = '#071324';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
 }
 
 export const MatchView: React.FC<Props> = ({
@@ -51,7 +127,11 @@ export const MatchView: React.FC<Props> = ({
   onRematchOnline,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const threeMountRef = useRef<HTMLDivElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const radarCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const controllerRef = useRef<Stadium3DController | null>(null);
+
   const engineRef = useRef<FootballEngine | null>(null);
   const remoteSnapRef = useRef<MatchSnapshot | null>(initialSnapshot || null);
   const recordedRef = useRef(false);
@@ -61,9 +141,11 @@ export const MatchView: React.FC<Props> = ({
   const joyOriginRef = useRef<{ x: number; y: number } | null>(null);
   const joyKnobRef = useRef<HTMLDivElement | null>(null);
   const pausedRef = useRef(false);
+  const tacticRef = useRef<TacticMode>('balanced');
 
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(gameAudio.muted);
+  const [tactic, setTactic] = useState<TacticMode>('balanced');
   const [isPortrait, setIsPortrait] = useState(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth && window.innerWidth < 768 : false
   );
@@ -89,7 +171,11 @@ export const MatchView: React.FC<Props> = ({
     pausedRef.current = paused;
   }, [paused]);
 
-  // Monitor orientation & attempt automatic landscape lock on supported mobile devices
+  useEffect(() => {
+    tacticRef.current = tactic;
+  }, [tactic]);
+
+  // Monitor orientation & attempt automatic landscape lock on mobile devices
   useEffect(() => {
     const checkOrientation = () => {
       setIsPortrait(window.innerHeight > window.innerWidth && window.innerWidth < 768);
@@ -103,7 +189,7 @@ export const MatchView: React.FC<Props> = ({
         const ori = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
         await ori?.lock?.('landscape');
       } catch {
-        // browsers require fullscreen or mobile support; handled by Rotate prompt
+        // browsers may require fullscreen gesture
       }
     };
     void lockOrientation();
@@ -127,6 +213,31 @@ export const MatchView: React.FC<Props> = ({
       // safe fallback
     }
     setDismissRotate(true);
+    controllerRef.current?.resize();
+  };
+
+  const handleEventsAudio = (snap: MatchSnapshot) => {
+    for (const e of snap.events) {
+      if (e === 'pass') gameAudio.playKick(0.35);
+      else if (e === 'shot') gameAudio.playKick(0.92);
+      else if (e === 'save') gameAudio.playSave();
+      else if (e === 'post') gameAudio.playPost();
+      else if (e === 'tackle') gameAudio.playKick(0.55);
+      else if (e === 'goal') {
+        gameAudio.playGoal();
+        const goalX = snap.ball.x > PITCH.WIDTH / 2 ? PITCH.WIDTH : 0;
+        const teamColor = snap.scorerTeam === 'home' ? snap.homeClub.kitPrimary : snap.awayClub.kitPrimary;
+        controllerRef.current?.spawnConfetti(goalX, teamColor);
+      } else if (e === 'halftime') {
+        gameAudio.playWhistle('double');
+      } else if (e === 'fulltime') {
+        gameAudio.playWhistle('triple');
+      }
+    }
+    if (prevPhaseRef.current === 'kickoff' && snap.phase === 'playing' && snap.clockSec < 1.5) {
+      gameAudio.playWhistle('single');
+    }
+    prevPhaseRef.current = snap.phase;
   };
 
   // Listen to WebSocket snapshots in online mode
@@ -161,30 +272,6 @@ export const MatchView: React.FC<Props> = ({
     return () => ws.removeEventListener('message', handleMessage);
   }, [mode, wsRef]);
 
-  const handleEventsAudio = (snap: MatchSnapshot) => {
-    for (const e of snap.events) {
-      if (e === 'pass') gameAudio.playKick(0.35);
-      else if (e === 'shot') gameAudio.playKick(0.92);
-      else if (e === 'save') gameAudio.playSave();
-      else if (e === 'post') gameAudio.playPost();
-      else if (e === 'tackle') gameAudio.playKick(0.55);
-      else if (e === 'goal') {
-        gameAudio.playGoal();
-        const goalX = snap.ball.x > PITCH.WIDTH / 2 ? PITCH.WIDTH : 0;
-        const teamColor = snap.scorerTeam === 'home' ? snap.homeClub.kitPrimary : snap.awayClub.kitPrimary;
-        spawnGoalConfetti(goalX, teamColor);
-      } else if (e === 'halftime') {
-        gameAudio.playWhistle('double');
-      } else if (e === 'fulltime') {
-        gameAudio.playWhistle('triple');
-      }
-    }
-    if (prevPhaseRef.current === 'kickoff' && snap.phase === 'playing' && snap.clockSec < 1.5) {
-      gameAudio.playWhistle('single');
-    }
-    prevPhaseRef.current = snap.phase;
-  };
-
   // Keyboard handlers
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -207,18 +294,34 @@ export const MatchView: React.FC<Props> = ({
     };
   }, [mode]);
 
-  // Main 60fps simulation & render loop
+  // Initialize Three.js 3D Stadium & run simulation + render loop
   useEffect(() => {
     gameAudio.unlock();
+    const mountEl = threeMountRef.current;
+    const overlayEl = overlayCanvasRef.current;
+    if (!mountEl || !overlayEl) return;
+
+    const controller = new Stadium3DController(mountEl, overlayEl);
+    controllerRef.current = controller;
+
+    const handleResize = () => {
+      controller.resize();
+    };
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+
     if (mode !== 'online') {
       engineRef.current = new FootballEngine(homeClub, awayClub, difficulty);
       recordedRef.current = false;
     }
 
     let rafId = 0;
+    let swTimer: ReturnType<typeof setTimeout> | null = null;
     let lastTime = performance.now();
     let hudTimer = 0;
+    let radarTimer = 0;
     let sendTimer = 0;
+    let disposed = false;
 
     const readHomeInput = (): PlayerInput => {
       const k = keysRef.current;
@@ -229,13 +332,20 @@ export const MatchView: React.FC<Props> = ({
       if (k.has('KeyD') || (mode !== 'local' && k.has('ArrowRight'))) moveX += 1;
       if (k.has('KeyW') || (mode !== 'local' && k.has('ArrowUp'))) moveY -= 1;
       if (k.has('KeyS') || (mode !== 'local' && k.has('ArrowDown'))) moveY += 1;
+
+      const joyMag = Math.hypot(t.moveX, t.moveY);
+      const autoJoystickSprint = joyMag > 0.86;
+      const loftPressed = Boolean(t.loft) || k.has('KeyC') || k.has('KeyE') || k.has('KeyQ');
+
       return {
         moveX: Math.max(-1, Math.min(1, moveX)),
         moveY: Math.max(-1, Math.min(1, moveY)),
-        sprint: t.sprint || k.has('ShiftLeft') || k.has('ShiftRight'),
+        sprint: t.sprint || autoJoystickSprint || k.has('ShiftLeft') || k.has('ShiftRight'),
         pass: t.pass || k.has('Space') || k.has('KeyZ'),
+        loft: loftPressed,
         shoot: t.shoot || k.has('KeyX') || (mode !== 'local' && (k.has('KeyJ') || k.has('Enter'))),
-        switchPlayer: t.switchPlayer || k.has('KeyE') || k.has('KeyQ'),
+        switchPlayer: Boolean(t.switchPlayer),
+        tactic: tacticRef.current,
       };
     };
 
@@ -252,13 +362,27 @@ export const MatchView: React.FC<Props> = ({
         moveY,
         sprint: k.has('KeyM') || k.has('Slash'),
         pass: k.has('KeyU') || k.has('Comma'),
+        loft: k.has('KeyY'),
         shoot: k.has('KeyO') || k.has('Period') || k.has('Enter'),
         switchPlayer: k.has('KeyY'),
+        tactic: 'balanced',
       };
     };
 
+    const scheduleNext = () => {
+      if (disposed) return;
+      if (controller.getIsSoftwareGl()) {
+        swTimer = setTimeout(() => {
+          rafId = requestAnimationFrame(loop);
+        }, 40);
+      } else {
+        rafId = requestAnimationFrame(loop);
+      }
+    };
+
     const loop = (now: number) => {
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      if (disposed) return;
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
       let snap: MatchSnapshot | null = null;
@@ -286,23 +410,12 @@ export const MatchView: React.FC<Props> = ({
       }
 
       if (snap) {
-        const canvas = canvasRef.current;
-        if (canvas) {
-          const rect = canvas.getBoundingClientRect();
-          const dpr = Math.min(2, window.devicePixelRatio || 1);
-          const targetW = Math.max(1, Math.round(rect.width * dpr));
-          const targetH = Math.max(1, Math.round(rect.height * dpr));
-          if (canvas.width !== targetW || canvas.height !== targetH) {
-            canvas.width = targetW;
-            canvas.height = targetH;
-          }
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.save();
-            ctx.scale(dpr, dpr);
-            renderMatchFrame(ctx, rect.width, rect.height, snap, mySide, dt);
-            ctx.restore();
-          }
+        controller.renderFrame(snap, mySide, dt);
+
+        radarTimer += dt;
+        if (radarTimer >= 0.065) {
+          radarTimer = 0;
+          drawRadarMinimap(radarCanvasRef.current, snap, mySide);
         }
 
         if (snap.phase === 'fulltime' && !recordedRef.current) {
@@ -341,11 +454,20 @@ export const MatchView: React.FC<Props> = ({
         }
       }
 
-      rafId = requestAnimationFrame(loop);
+      scheduleNext();
     };
 
     rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      if (swTimer) clearTimeout(swTimer);
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      controller.dispose();
+      controllerRef.current = null;
+    };
   }, [mode, homeClub, awayClub, difficulty, mySide, wsRef, onFinish]);
 
   const handleRestartOffline = () => {
@@ -362,6 +484,14 @@ export const MatchView: React.FC<Props> = ({
     const next = !muted;
     setMuted(next);
     gameAudio.setMuted(next);
+  };
+
+  const handleCycleTactic = () => {
+    gameAudio.playClick();
+    setTactic((curr) => {
+      const idx = TACTIC_ORDER.indexOf(curr);
+      return TACTIC_ORDER[(idx + 1) % TACTIC_ORDER.length];
+    });
   };
 
   const handleJoyStart = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -389,7 +519,7 @@ export const MatchView: React.FC<Props> = ({
   const updateJoy = (clientX: number, clientY: number) => {
     const origin = joyOriginRef.current;
     if (!origin) return;
-    const maxR = 40;
+    const maxR = 42;
     const dx = clientX - origin.x;
     const dy = clientY - origin.y;
     const d = Math.hypot(dx, dy);
@@ -403,7 +533,7 @@ export const MatchView: React.FC<Props> = ({
     }
   };
 
-  const bindActionBtn = (field: 'pass' | 'shoot' | 'sprint' | 'switchPlayer') => ({
+  const bindActionBtn = (field: 'pass' | 'shoot' | 'sprint' | 'loft') => ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
       gameAudio.unlock();
@@ -425,58 +555,72 @@ export const MatchView: React.FC<Props> = ({
   const outcomeLabel =
     myScore > oppScore ? 'Victory' : myScore === oppScore ? 'Draw' : 'Full Time';
 
+  const tacticLabel =
+    tactic === 'attacking' ? 'ATTACKING' : tactic === 'defensive' ? 'DEFENSIVE' : 'BALANCED';
+  const tacticColor =
+    tactic === 'attacking'
+      ? 'text-[#F87171] border-[#EF4444]/45'
+      : tactic === 'defensive'
+        ? 'text-[#38BDF8] border-[#38BDF8]/45'
+        : 'text-[#4ADE80] border-[#22C55E]/45';
+
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-50 bg-[#06111F] select-none overflow-hidden"
+      className="fixed inset-0 z-50 bg-[#071324] select-none overflow-hidden"
     >
-      {/* Full-Bleed Edge-to-Edge Live Football Pitch */}
+      {/* Dedicated Three.js 3D WebGL Stadium Mount (isolated empty container) */}
+      <div ref={threeMountRef} className="absolute inset-0 w-full h-full touch-none" />
+
+      {/* Sibling 2D Overlay Canvas for Projected Player Names, Green Triangle & Goal Banners */}
       <canvas
-        ref={canvasRef}
-        className="w-full h-full block touch-none"
+        ref={overlayCanvasRef}
+        className="pointer-events-none absolute inset-0 w-full h-full z-10"
       />
 
-      {/* Floating Broadcast Scoreboard Bug (top-center, ultra compact) */}
+      {/* DLS Top Bar: Top-Left Scoreboard Pill + Top-Right Utility Controls (NO backdrop-blur over WebGL) */}
       <div className="pointer-events-none absolute top-2.5 inset-x-0 px-3 flex items-center justify-between gap-2 z-20">
-        <button
-          type="button"
-          onClick={() => {
-            gameAudio.playClick();
-            onExit();
-          }}
-          className="pointer-events-auto w-9 h-9 rounded-xl bg-[#071324]/75 backdrop-blur-md border border-white/15 hover:bg-[#071324] flex items-center justify-center text-white cursor-pointer"
-          aria-label="Leave match"
-        >
-          <ArrowLeft className="w-4 h-4" />
-        </button>
+        <div className="pointer-events-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              gameAudio.playClick();
+              onExit();
+            }}
+            className="w-9 h-9 rounded-xl bg-[#071324]/82 border border-white/15 hover:bg-[#0F2138] flex items-center justify-center text-white cursor-pointer"
+            aria-label="Leave match"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
 
-        <div className="flex items-center bg-[#071324]/88 backdrop-blur-md border border-white/15 rounded-xl overflow-hidden shadow-lg">
-          <div className="flex items-center gap-1.5 px-2.5 py-1">
-            <span
-              className="w-3 h-3 rounded-sm border border-white/30 shrink-0"
-              style={{ backgroundColor: homeClub.kitPrimary }}
-            />
-            <span className="font-display text-sm sm:text-base font-bold tracking-wide text-white">
-              {homeClub.shortName}
-            </span>
-          </div>
+          <div className="flex items-center bg-[#071324]/88 border border-white/15 rounded-xl overflow-hidden shadow-lg">
+            <div className="flex items-center gap-1.5 px-2.5 py-1">
+              <span
+                className="w-3 h-3 rounded-sm border border-white/40 shrink-0"
+                style={{ backgroundColor: homeClub.kitPrimary }}
+              />
+              <span className="font-display text-sm sm:text-base font-bold tracking-wide text-white">
+                {homeClub.shortName}
+              </span>
+            </div>
 
-          <div className="px-2.5 py-0.5 bg-[#FACC15] text-[#071324] font-display text-lg sm:text-xl font-extrabold tabular-nums">
-            {hud.homeScore}–{hud.awayScore}
-          </div>
+            <div className="px-2.5 py-0.5 bg-[#FACC15] text-[#071324] font-display text-lg sm:text-xl font-extrabold tabular-nums">
+              {hud.homeScore}–{hud.awayScore}
+            </div>
 
-          <div className="flex items-center gap-1.5 px-2.5 py-1">
-            <span className="font-display text-sm sm:text-base font-bold tracking-wide text-white">
-              {awayClub.shortName}
-            </span>
-            <span
-              className="w-3 h-3 rounded-sm border border-white/30 shrink-0"
-              style={{ backgroundColor: awayClub.kitPrimary }}
-            />
-          </div>
+            <div className="flex items-center gap-1.5 px-2.5 py-1">
+              <span className="font-display text-sm sm:text-base font-bold tracking-wide text-white">
+                {awayClub.shortName}
+              </span>
+              <span
+                className="w-3 h-3 rounded-sm border border-white/40 shrink-0"
+                style={{ backgroundColor: awayClub.kitPrimary }}
+              />
+            </div>
 
-          <div className="px-2 py-1 border-l border-white/12 font-mono text-[11px] font-bold text-[#FACC15] tabular-nums min-w-[36px] text-center">
-            {hud.clock}&apos;
+            <div className="px-2 py-1 border-l border-white/15 font-mono text-[11px] font-bold text-[#FACC15] tabular-nums min-w-[38px] text-center">
+              {String(hud.clock).padStart(2, '0')}&apos;
+            </div>
           </div>
         </div>
 
@@ -484,7 +628,7 @@ export const MatchView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => void enterFullscreenLandscape()}
-            className="w-9 h-9 rounded-xl bg-[#071324]/75 backdrop-blur-md border border-white/15 hover:bg-[#071324] flex items-center justify-center text-white cursor-pointer"
+            className="w-9 h-9 rounded-xl bg-[#071324]/82 border border-white/15 hover:bg-[#0F2138] flex items-center justify-center text-white cursor-pointer"
             aria-label="Fullscreen landscape"
           >
             <Maximize2 className="w-3.5 h-3.5" />
@@ -492,25 +636,62 @@ export const MatchView: React.FC<Props> = ({
           <button
             type="button"
             onClick={handleToggleMute}
-            className="w-9 h-9 rounded-xl bg-[#071324]/75 backdrop-blur-md border border-white/15 hover:bg-[#071324] flex items-center justify-center text-white cursor-pointer"
+            className="w-9 h-9 rounded-xl bg-[#071324]/82 border border-white/15 hover:bg-[#0F2138] flex items-center justify-center text-white cursor-pointer"
             aria-label={muted ? 'Unmute audio' : 'Mute audio'}
           >
-            {muted ? <VolumeX className="w-3.5 h-3.5 text-[#94A3B8]" /> : <Volume2 className="w-3.5 h-3.5 text-[#FACC15]" />}
+            {muted ? (
+              <VolumeX className="w-3.5 h-3.5 text-[#94A3B8]" />
+            ) : (
+              <Volume2 className="w-3.5 h-3.5 text-[#FACC15]" />
+            )}
           </button>
           {mode !== 'online' && (
             <button
               type="button"
               onClick={() => setPaused((v) => !v)}
-              className="w-9 h-9 rounded-xl bg-[#071324]/75 backdrop-blur-md border border-white/15 hover:bg-[#071324] flex items-center justify-center text-white cursor-pointer"
+              className="w-9 h-9 rounded-xl bg-[#071324]/82 border border-white/15 hover:bg-[#0F2138] flex items-center justify-center text-white cursor-pointer"
               aria-label={paused ? 'Resume' : 'Pause'}
             >
-              {paused ? <Play className="w-3.5 h-3.5 text-[#FACC15]" /> : <Pause className="w-3.5 h-3.5" />}
+              {paused ? (
+                <Play className="w-3.5 h-3.5 text-[#FACC15]" />
+              ) : (
+                <Pause className="w-3.5 h-3.5" />
+              )}
             </button>
           )}
         </div>
       </div>
 
-      {/* Floating Transparent PS/eFootball Touch Controls (Bottom-Left Joystick + Bottom-Right Action Pad) */}
+      {/* Bottom-Center: DLS Live Pitch Radar Minimap + Tactic Toggle */}
+      {hud.phase !== 'fulltime' && (
+        <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleCycleTactic}
+            className={`px-3 py-1 rounded-lg bg-[#071324]/85 border text-[10px] font-extrabold tracking-wider flex items-center gap-1.5 cursor-pointer ${tacticColor}`}
+          >
+            {tactic === 'attacking' ? (
+              <Swords className="w-3 h-3" />
+            ) : (
+              <Shield className="w-3 h-3" />
+            )}
+            {tacticLabel}
+          </button>
+          <canvas
+            ref={radarCanvasRef}
+            width={138}
+            height={82}
+            className="rounded-lg border border-white/25 shadow-lg pointer-events-none"
+          />
+          <p className="hidden lg:block text-[10px] font-semibold text-[#E2E8F0]/85 bg-[#071324]/78 px-3 py-1 rounded-md border border-white/10 whitespace-nowrap">
+            WASD/Arrows: Move · Space/Z (B): {hud.hasBall ? 'Low Pass' : 'Pressure'} · C/E (C):{' '}
+            {hud.hasBall ? 'Loft' : 'Switch'} · X/J (A): {hud.hasBall ? 'Shoot' : 'Tackle'}
+            {mode === 'local' ? ' · P2: IJKL / U / Y / O' : ''}
+          </p>
+        </div>
+      )}
+
+      {/* Floating DLS Touch Controls (Bottom-Left Joystick + Bottom-Right A / B / C Triangle) */}
       {hud.phase !== 'fulltime' && (
         <>
           <div
@@ -518,69 +699,68 @@ export const MatchView: React.FC<Props> = ({
             onPointerMove={handleJoyMove}
             onPointerUp={handleJoyEnd}
             onPointerCancel={handleJoyEnd}
-            className="lg:hidden absolute bottom-5 left-5 z-20 w-28 h-28 rounded-full bg-[#071324]/40 backdrop-blur-xs border-2 border-white/25 flex items-center justify-center touch-none"
+            className="lg:hidden absolute bottom-4 left-4 z-20 w-28 h-28 rounded-full bg-[#071324]/45 border-2 border-white/30 flex items-center justify-center touch-none"
             aria-label="Movement joystick"
           >
             <div className="w-16 h-16 rounded-full border border-white/20" />
             <div
               ref={joyKnobRef}
-              className="absolute w-12 h-12 rounded-full bg-[#FACC15]/85 shadow-lg border-2 border-white/75 transition-transform duration-75"
+              className="absolute w-12 h-12 rounded-full bg-[#F8FAFC]/80 shadow-lg border-2 border-[#071324]/40 transition-transform duration-75"
             />
           </div>
 
-          <div className="lg:hidden absolute bottom-5 right-5 z-20 grid grid-cols-2 gap-2.5 touch-none">
-            <button
-              type="button"
-              {...bindActionBtn('switchPlayer')}
-              className="w-14 h-11 rounded-full bg-[#071324]/55 backdrop-blur-xs border border-white/30 active:bg-white/25 text-[10px] font-extrabold text-white touch-none"
-            >
-              SWAP
-            </button>
+          <div className="lg:hidden absolute bottom-4 right-4 z-20 w-44 h-36 touch-none">
+            {/* Sprint assist top-left of cluster */}
             <button
               type="button"
               {...bindActionBtn('sprint')}
-              className="w-14 h-11 rounded-full bg-[#0284C7]/65 backdrop-blur-xs border border-white/35 active:bg-[#38BDF8] text-[10px] font-extrabold text-white touch-none"
+              className="absolute top-2 left-1 w-11 h-11 rounded-full bg-[#071324]/72 border border-white/30 active:bg-white/25 text-[9px] font-extrabold text-white flex items-center justify-center touch-none"
             >
-              DASH
+              RUN
             </button>
+
+            {/* C Button (Lofted Kick / Switch Player) */}
+            <button
+              type="button"
+              {...bindActionBtn('loft')}
+              className="absolute top-0 right-2 w-14 h-14 rounded-full bg-[#0F2138]/78 border-2 border-white/45 active:scale-95 flex flex-col items-center justify-center text-white shadow-lg touch-none"
+            >
+              <span className="font-display text-lg font-extrabold leading-none">C</span>
+              <span className="text-[7px] font-bold tracking-wide opacity-90">
+                {hud.hasBall ? 'LOFT' : 'SWITCH'}
+              </span>
+            </button>
+
+            {/* B Button (Low Kick / Pressure) */}
             <button
               type="button"
               {...bindActionBtn('pass')}
-              className="w-16 h-16 rounded-full bg-[#15803D]/78 backdrop-blur-xs border-2 border-white/55 active:scale-95 text-[11px] font-extrabold text-white shadow-lg touch-none"
+              className="absolute bottom-1 left-2 w-15 h-15 rounded-full bg-[#15803D]/85 border-2 border-white/60 active:scale-95 flex flex-col items-center justify-center text-white shadow-lg touch-none"
             >
-              {hud.hasBall ? 'PASS' : 'PRESS'}
+              <span className="font-display text-lg font-extrabold leading-none">B</span>
+              <span className="text-[7px] font-bold tracking-wide opacity-95">
+                {hud.hasBall ? 'PASS' : 'PRESS'}
+              </span>
             </button>
+
+            {/* A Button (Hard Kick / Slide Tackle) */}
             <button
               type="button"
               {...bindActionBtn('shoot')}
-              className="w-16 h-16 rounded-full bg-[#FACC15]/85 backdrop-blur-xs border-2 border-white/70 active:scale-95 text-[11px] font-extrabold text-[#071324] shadow-lg touch-none"
+              className="absolute bottom-0 right-0 w-16 h-16 rounded-full bg-[#FACC15]/92 border-2 border-white/75 active:scale-95 flex flex-col items-center justify-center text-[#071324] shadow-xl touch-none"
             >
-              {hud.hasBall ? 'SHOOT' : 'TACKLE'}
+              <span className="font-display text-xl font-extrabold leading-none">A</span>
+              <span className="text-[7px] font-extrabold tracking-wide">
+                {hud.hasBall ? 'SHOOT' : 'TACKLE'}
+              </span>
             </button>
           </div>
         </>
       )}
 
-      {/* Desktop Keyboard Guide */}
-      <div className="hidden lg:flex pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-20 items-center gap-4 text-[11px] text-[#E2E8F0]/80 bg-[#071324]/70 px-4 py-1.5 rounded-lg border border-white/10">
-        <span>WASD / Arrows: Move</span>
-        <span aria-hidden="true">·</span>
-        <span>Space: {hud.hasBall ? 'Pass' : 'Switch'}</span>
-        <span aria-hidden="true">·</span>
-        <span>X / J: {hud.hasBall ? 'Hold Shoot' : 'Tackle'}</span>
-        <span aria-hidden="true">·</span>
-        <span>Shift: Sprint</span>
-        {mode === 'local' && (
-          <>
-            <span aria-hidden="true">·</span>
-            <span className="text-[#FACC15]">P2: IJKL / U Pass / O Shoot</span>
-          </>
-        )}
-      </div>
-
       {/* Landscape Rotation Prompt for Mobile Portrait Phones */}
       {isPortrait && !dismissRotate && hud.phase !== 'fulltime' && (
-        <div className="absolute inset-0 z-40 bg-[#071324]/94 backdrop-blur-md flex items-center justify-center p-6 text-center">
+        <div className="absolute inset-0 z-40 bg-[#071324]/95 flex items-center justify-center p-6 text-center">
           <div className="max-w-xs space-y-5">
             <div className="mx-auto w-20 h-20 rounded-2xl bg-[#FACC15]/15 border border-[#FACC15]/40 flex items-center justify-center text-[#FACC15]">
               <Smartphone className="w-10 h-10 -rotate-90" />
@@ -590,7 +770,7 @@ export const MatchView: React.FC<Props> = ({
                 Rotate Phone to Landscape
               </h2>
               <p className="text-xs text-[#CBD5E1]">
-                Hold your phone sideways for wide console-style football play.
+                Hold your phone sideways for full 3D stadium football gameplay.
               </p>
             </div>
             <button
@@ -613,8 +793,8 @@ export const MatchView: React.FC<Props> = ({
 
       {/* Opponent Left Overlay */}
       {opponentLeft && hud.phase !== 'fulltime' && (
-        <div className="absolute inset-0 z-40 bg-[#071324]/85 backdrop-blur-sm flex items-center justify-center p-5">
-          <div className="w-full max-w-sm rounded-2xl bg-[#0F2138] border border-white/12 p-6 text-center space-y-4">
+        <div className="absolute inset-0 z-40 bg-[#071324]/88 flex items-center justify-center p-5">
+          <div className="w-full max-w-sm rounded-2xl bg-[#0F2138] border border-white/15 p-6 text-center space-y-4">
             <h2 className="font-display text-3xl font-extrabold text-white">Opponent Left</h2>
             <p className="text-sm text-[#94A3B8]">Your friend disconnected from the match.</p>
             <button
@@ -630,8 +810,8 @@ export const MatchView: React.FC<Props> = ({
 
       {/* Pause Overlay */}
       {paused && hud.phase !== 'fulltime' && (
-        <div className="absolute inset-0 z-40 bg-[#071324]/80 backdrop-blur-sm flex items-center justify-center p-5">
-          <div className="w-full max-w-xs rounded-2xl bg-[#0F2138] border border-white/12 p-6 text-center space-y-3">
+        <div className="absolute inset-0 z-40 bg-[#071324]/85 flex items-center justify-center p-5">
+          <div className="w-full max-w-xs rounded-2xl bg-[#0F2138] border border-white/15 p-6 text-center space-y-3">
             <h2 className="font-display text-3xl font-extrabold text-white">Paused</h2>
             <button
               type="button"
@@ -662,8 +842,8 @@ export const MatchView: React.FC<Props> = ({
 
       {/* Full-Time Result Modal */}
       {hud.phase === 'fulltime' && (
-        <div className="absolute inset-0 z-40 bg-[#071324]/88 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-[#0F2138] border border-[#FACC15]/40 p-5 sm:p-6 space-y-4 shadow-2xl">
+        <div className="absolute inset-0 z-40 bg-[#071324]/90 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#0F2138] border border-[#FACC15]/45 p-5 sm:p-6 space-y-4 shadow-2xl">
             <div className="text-center space-y-1">
               <div className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-[#FACC15]/15 text-[#FACC15]">
                 <Trophy className="w-5 h-5" />
@@ -674,11 +854,15 @@ export const MatchView: React.FC<Props> = ({
             </div>
 
             <div className="grid grid-cols-3 items-center text-center bg-[#071324] rounded-xl py-3 px-3 border border-white/10">
-              <p className="font-display text-base sm:text-lg font-bold text-white truncate">{homeClub.clubName}</p>
+              <p className="font-display text-base sm:text-lg font-bold text-white truncate">
+                {homeClub.clubName}
+              </p>
               <p className="font-display text-3xl sm:text-4xl font-extrabold text-[#FACC15] tabular-nums">
                 {hud.homeScore} — {hud.awayScore}
               </p>
-              <p className="font-display text-base sm:text-lg font-bold text-white truncate">{awayClub.clubName}</p>
+              <p className="font-display text-base sm:text-lg font-bold text-white truncate">
+                {awayClub.clubName}
+              </p>
             </div>
 
             <div className="space-y-1.5 text-xs">
@@ -700,9 +884,11 @@ export const MatchView: React.FC<Props> = ({
             </div>
 
             {rewardInfo && (
-              <div className="rounded-xl bg-[#FACC15]/10 border border-[#FACC15]/30 px-4 py-2 flex items-center justify-between text-xs">
+              <div className="rounded-xl bg-[#FACC15]/12 border border-[#FACC15]/35 px-4 py-2 flex items-center justify-between text-xs">
                 <span className="text-[#E2E8F0] font-semibold">Match Reward</span>
-                <span className="font-mono font-bold text-[#FACC15]">+{rewardInfo.coinsEarned} Coins</span>
+                <span className="font-mono font-bold text-[#FACC15]">
+                  +{rewardInfo.coinsEarned} Coins
+                </span>
               </div>
             )}
 
@@ -712,7 +898,7 @@ export const MatchView: React.FC<Props> = ({
                 onClick={onExit}
                 className="min-h-[46px] rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-bold cursor-pointer"
               >
-                Menu
+                Continue
               </button>
               {mode === 'online' ? (
                 <button
